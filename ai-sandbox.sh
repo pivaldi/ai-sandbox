@@ -1,18 +1,24 @@
-function ai-bwrap {
+# The body runs in a subshell ( … ) so that nothing it exports, the project's
+# ./.env in particular, stays behind in the calling shell: otherwise a key from
+# one project's .env would follow you into a later un-jailed `claude`, or into
+# another project's jail.
+function ai-bwrap { (
     local subcommand="${1:-}"
+
+    if [ -z "$subcommand" ]; then
+        echo "Usage: ai-bwrap <command> [args…]" >&2
+        return 2
+    fi
 
     # Refuse to launch from $HOME or any ancestor of it: --bind "$(pwd)" would
     # hand the jail the very tree the whitelist exists to hide, and bwrap then
     # dies mounting whitelist entries onto symlinks such as ~/.nix-profile/bin.
-    # login is exempt because it runs outside the jail.
-    if [ "$subcommand" != "login" ]; then
-        case "$HOME/" in
-            "${PWD%/}/"*)
-                echo "ai-bwrap: refusing to run from $PWD: it contains your home directory, so the jail would expose it read-write. cd into a project directory first." >&2
-                return 1
-                ;;
-        esac
-    fi
+    case "$HOME/" in
+        "${PWD%/}/"*)
+            echo "ai-bwrap: refusing to run from $PWD: it contains your home directory, so the jail would expose it read-write. cd into a project directory first." >&2
+            return 1
+            ;;
+    esac
 
     # Resolve the directory this script lives in (follows the ~/.ai-sandbox
     # symlink) so we can bind repo-local dotfiles like .bashrc into the jail,
@@ -21,9 +27,9 @@ function ai-bwrap {
     AI_SANDBOX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
     if [ -f "$(pwd)/.env" ]; then
-        set -al
+        set -a
         source "$(pwd)/.env"
-        set +al
+        set +a
     fi
 
     MISE_TRUSTED_CONFIG_PATHS="$HOME/code/ovya/:$HOME/code/pi/:$(pwd)"
@@ -45,6 +51,11 @@ function ai-bwrap {
         bwrap
         --unshare-all
         --share-net
+        # Subscription only: keep any API key out of the jail's environment,
+        # whether it comes from the shell or from the ./.env sourced above.
+        # Otherwise Claude (also when started by roborev or ocr) silently
+        # bills the API.
+        --unsetenv ANTHROPIC_API_KEY
         --ro-bind /usr /usr
         --tmpfs /usr/local/blockchain
         --ro-bind /lib /lib
@@ -114,26 +125,15 @@ function ai-bwrap {
         --bind-try "$HOME/.lbdb/" "$HOME/.lbdb/"
         --bind-try "$HOME/.gitnexus" "$HOME/.gitnexus"
         --chdir "$(pwd)"
+        # End of bwrap options: whatever follows is the command, even if it
+        # starts with a dash.
+        --
     )
 
     # ---------------------------------------------------------
     # Execution Routing
     # ---------------------------------------------------------
-    if [ "$subcommand" == "pro" ]; then
-        echo "Starting Claude (Custom Whitelist Jail - Pro Subscription)..."
-        env -u ANTHROPIC_API_KEY "${sandbox_cmd[@]}" npx -y @anthropic-ai/claude-code@latest
-
-    elif [ "$subcommand" == "api" ]; then
-        echo "Starting Claude (Custom Whitelist Jail - Personal API Key)..."
-        "${sandbox_cmd[@]}" npx -y @anthropic-ai/claude-code@latest
-
-    elif [ "$subcommand" == "agy" ] || [ "$subcommand" == "gemini" ]; then
-        echo "Starting Antigravity / Gemini CLI..."
-        "${sandbox_cmd[@]}" agy
-    elif [ "$subcommand" == "login" ]; then
-        npx -y @anthropic-ai/claude-code@latest login
-
-    elif [ "$subcommand" == "roborev" ]; then
+    if [ "$subcommand" == "roborev" ]; then
         echo "Starting Roborev (Orchestrator Jail)..."
 
         # Every jail has its own PID namespace, so roborev cannot recognise a
@@ -155,11 +155,8 @@ function ai-bwrap {
 
         "${sandbox_cmd[@]}" mise exec -- roborev "${server_args[@]}" "${@:2}"
 
-    elif [ -n "$subcommand" ]; then
-        # Fallback: run any other command inside the jail (e.g. ai-bwrap ocr review)
-        "${sandbox_cmd[@]}" "$@"
-
     else
-        echo "Usage: ai-bwrap [pro|api|gemini|login|roborev [args…]|<command> [args…]]"
+        # Run any other command inside the jail (e.g. ai-bwrap ocr review)
+        "${sandbox_cmd[@]}" "$@"
     fi
-}
+) }
