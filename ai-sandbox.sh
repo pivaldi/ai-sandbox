@@ -1,4 +1,5 @@
 function ai-sandbox {
+    MISE_TRUSTED_CONFIG_PATHS="$HOME/code/ovya/:$HOME/code/pi/:$(pwd)"
     local subcommand="${1:-}"
     AIO_PORT=${AIO_PORT:-8181}
 
@@ -112,7 +113,7 @@ function ai-sandbox {
         -v "gemini-mise-config:$HOME/.config/mise"
         -v "gemini-mise-cache:$HOME/.local/share/mise"
         -e COLORTERM=truecolor
-        -e MISE_TRUSTED_CONFIG_PATHS="$(pwd)"
+        -e MISE_TRUSTED_CONFIG_PATHS="$HOME/code/ovya/:$HOME/code/pi/:$(pwd)"
         -e PROJECT_DIR="$(pwd)"
         -e GEMINI_API_KEY="$GEMINI_API_KEY"
         -e DEFAULT_UID="$(id -u)"
@@ -175,7 +176,7 @@ function ai-bwrap {
         set +al
     fi
 
-    MISE_TRUSTED_CONFIG_PATHS="$(pwd)"
+    MISE_TRUSTED_CONFIG_PATHS="$HOME/code/ovya/:$HOME/code/pi/:$(pwd)"
     export MISE_TRUSTED_CONFIG_PATHS
 
     # Ensure the mise directories exist on the host so the bind doesn't crash,
@@ -226,6 +227,11 @@ function ai-bwrap {
         --proc /proc
         --tmpfs /tmp
         --ro-bind-try "$HOME/code/ovya" "$HOME/code/ovya"
+        --ro-bind-try "$HOME/code/pi/ansible/" "$HOME/code/pi/ansible/"
+        --ro-bind-try "$HOME/code/pi/ai-sandbox/" "$HOME/code/pi/ai-sandbox/"
+        --ro-bind-try "$HOME/code/pi/peerloop/" "$HOME/code/pi/peerloop/"
+        --ro-bind-try "$HOME/code/pi/piprim.fr/" "$HOME/code/pi/piprim.fr/"
+        --ro-bind-try "$HOME/code/pi/piprime-blog/" "$HOME/code/pi/piprime-blog/"
         --bind "$(pwd)" "$(pwd)"
         --ro-bind-try "$HOME/.local/bin" "$HOME/.local/bin"
         --bind "$HOME/.claude" "$HOME/.claude"
@@ -234,7 +240,7 @@ function ai-bwrap {
         --bind-try "$HOME/.agents" "$HOME/.agents"
         --ro-bind-try "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts"
         --ro-bind-try "$HOME/.local/share/mise" "$HOME/.local/share/mise"
-        --ro-bind-try "$HOME/.local/state/mise" "$HOME/.local/state/mise"
+        --bind-try "$HOME/.local/state/mise" "$HOME/.local/state/mise"
         --ro-bind-try "$HOME/.config/mise" "$HOME/.config/mise"
         --ro-bind-try "$HOME/.cargo" "$HOME/.cargo"
         --bind-try "$HOME/bin/go" "$HOME/bin/go"
