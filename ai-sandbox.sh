@@ -1,7 +1,6 @@
-# The body runs in a subshell ( … ) so that nothing it exports, the project's
-# ./.env in particular, stays behind in the calling shell: otherwise a key from
-# one project's .env would follow you into a later un-jailed `claude`, or into
-# another project's jail.
+# The body runs in a subshell ( … ) so that nothing it sets stays behind in the
+# calling shell: neither what the user's config.sh defines or exports, nor the
+# positional parameters rewritten for roborev.
 function ai-bwrap { (
     local subcommand="${1:-}"
 
@@ -26,14 +25,77 @@ function ai-bwrap { (
     local AI_SANDBOX_DIR
     AI_SANDBOX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+    # The project's ./.env belongs to the project, so it is never sourced: it
+    # is read as inert KEY=VALUE lines (no expansion, no command runs) and the
+    # values go only to the process inside the jail, never to this shell or to
+    # bwrap's own environment. Nothing in it can move, drop or add a bind.
+    # ponytail: no backslash escapes and no multi-line values; add them if a
+    # real .env needs them.
+    local env_args=() line key value n=0
+    local -r re_line='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    local -r re_dq='^"([^"]*)"[[:space:]]*(#.*)?$' re_sq="^'([^']*)'[[:space:]]*(#.*)?\$"
+    # A .env that is a symlink to a file outside the project would carry that
+    # file's contents, which the jail cannot otherwise see, into the jail.
+    local env_file=""
     if [ -f "$(pwd)/.env" ]; then
-        set -a
-        source "$(pwd)/.env"
-        set +a
+        env_file="$(realpath -e -- "$(pwd -P)/.env" 2>/dev/null)"
+        if [[ "$env_file" != "$(pwd -P)"/* ]]; then
+            echo "ai-bwrap: ignoring .env: it is a symlink to a file outside the project." >&2
+            env_file=""
+        fi
+    fi
+    if [ -n "$env_file" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            n=$((n + 1))
+            line="${line%$'\r'}"
+            [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+            if [[ "$line" =~ $re_line ]]; then
+                key="${BASH_REMATCH[2]}" value="${BASH_REMATCH[3]}"
+                if [[ "$value" =~ $re_dq || "$value" =~ $re_sq ]]; then
+                    value="${BASH_REMATCH[1]}"
+                else
+                    value="${value%%[[:space:]]#*}"           # trailing comment
+                    value="${value%"${value##*[![:space:]]}"}" # trailing blanks
+                fi
+                # Variables that decide which code runs when a program starts
+                # would let the repository run its own code inside the jail at
+                # launch, before any prompt, next to the credentials bound
+                # there: loader and shell startup, prompts (expanded by bash),
+                # and where the wrapped tools look for their own config.
+                # ponytail: a denylist of the direct ones, not every tool's
+                # knob (PYTHONPATH, GIT_*, …); extend as needed.
+                case "$key" in
+                    LD_* | GCONV_PATH | PATH | HOME | XDG_* | CLAUDE_CONFIG_DIR | BASH_ENV | ENV | IFS | SHELLOPTS | BASHOPTS | PROMPT_COMMAND | PS[0-4] | NODE_OPTIONS)
+                        echo "ai-bwrap: ignoring $key from .env (line $n): it changes how programs start inside the jail." >&2
+                        continue
+                        ;;
+                esac
+                env_args+=(--setenv "$key" "$value")
+            else
+                echo "ai-bwrap: ignoring .env line $n: not KEY=VALUE (the file is not run as a script)." >&2
+            fi
+        done <"$env_file"
     fi
 
-    MISE_TRUSTED_CONFIG_PATHS="$HOME/code/ovya/:$HOME/code/pi/:$(pwd)"
-    export MISE_TRUSTED_CONFIG_PATHS
+    # Per-user config, never read from the project. It may fill
+    # AI_SANDBOX_BWRAP_ARGS with extra bwrap arguments and set
+    # MISE_TRUSTED_CONFIG_PATHS; see config.example.sh.
+    local AI_SANDBOX_BWRAP_ARGS=()
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/ai-sandbox"
+    # A dangling symlink (dotfiles not mounted) is a broken config, not an
+    # absent one, for the directory as for the file.
+    if [ -L "$config_dir" ] && [ ! -e "$config_dir" ]; then
+        echo "ai-bwrap: $config_dir is a broken symlink, not starting the jail." >&2
+        return 1
+    fi
+    if [ -e "$config_dir/config.sh" ] || [ -L "$config_dir/config.sh" ]; then
+        # A jail without the user's --tmpfs hides would be a silent leak, so
+        # a broken config stops the launch.
+        if ! source "$config_dir/config.sh"; then
+            echo "ai-bwrap: error in $config_dir/config.sh, not starting the jail." >&2
+            return 1
+        fi
+    fi
 
     # Ensure the mise directories exist on the host so the bind doesn't crash,
     # and ocr's state dir so its --bind-try below is never silently skipped.
@@ -47,24 +109,29 @@ function ai-bwrap { (
     # We define the sandbox as an array so we can apply it to ANY agent.
     # Notice we do NOT bind /etc/ as a whole. We only bind the absolute
     # bare minimum files required for the internet to work.
-    local sandbox_cmd=(
+    local nvm_bind=()
+    [ -n "${NVM_DIR:-}" ] && nvm_bind=(--bind-try "$NVM_DIR" "$NVM_DIR")
+
+    local -r sandbox_cmd=(
         bwrap
         --unshare-all
         --share-net
+        # The parsed ./.env, as --setenv pairs read from fd 3: not on the
+        # command line, where any local process could read its secrets. It
+        # comes first so that everything below overrides it.
+        --args 3
         # Subscription only: keep any API key out of the jail's environment,
-        # whether it comes from the shell or from the ./.env sourced above.
-        # Otherwise Claude (also when started by roborev or ocr) silently
-        # bills the API.
+        # whether it comes from the shell or from ./.env. Otherwise Claude
+        # (also when started by roborev or ocr) silently bills the API.
         --unsetenv ANTHROPIC_API_KEY
+        # Only the user's own trusted paths and the project.
+        --setenv MISE_TRUSTED_CONFIG_PATHS "${MISE_TRUSTED_CONFIG_PATHS:+$MISE_TRUSTED_CONFIG_PATHS:}$(pwd)"
         --ro-bind /usr /usr
-        --tmpfs /usr/local/blockchain
         --ro-bind /lib /lib
         --ro-bind /lib64 /lib64
         --ro-bind /bin /bin
         --ro-bind-try /sbin /sbin
         --ro-bind /etc/hosts /etc/hosts
-        --ro-bind-try /opt/emacs/ /opt/emacs/
-        --dev-bind /dev/net/tun /dev/net/tun # (if needed for VPNs/tunneling)
 
         --ro-bind /etc/resolv.conf /etc/resolv.conf
         --ro-bind /etc/ssl/certs /etc/ssl/certs
@@ -78,22 +145,20 @@ function ai-bwrap { (
         --ro-bind-try /etc/localtime /etc/localtime
         --ro-bind-try /etc/timezone /etc/timezone
 
-        --bind-try "$HOME/.npm" "$HOME/.npm"
-        --bind-try "$HOME/.npm-global" "$HOME/.npm-global"
-        --bind-try "$NVM_DIR" "$NVM_DIR"
-        --bind-try "$HOME/.config/antigravity" "$HOME/.config/antigravity"
-        # --bind-try "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR"
-
         --dev /dev
+        # After --dev, which mounts a fresh /dev (if needed for VPNs/tunneling).
+        --dev-bind-try /dev/net/tun /dev/net/tun
         --proc /proc
         --tmpfs /tmp
-        --ro-bind-try "$HOME/code/ovya" "$HOME/code/ovya"
-        --ro-bind-try "$HOME/code/pi/ansible/" "$HOME/code/pi/ansible/"
-        --ro-bind-try "$HOME/code/pi/ai-sandbox/" "$HOME/code/pi/ai-sandbox/"
-        --ro-bind-try "$HOME/code/pi/peerloop/" "$HOME/code/pi/peerloop/"
-        --ro-bind-try "$HOME/code/pi/piprim.fr/" "$HOME/code/pi/piprim.fr/"
-        --ro-bind-try "$HOME/code/pi/piprime-blog/" "$HOME/code/pi/piprime-blog/"
+        # The user's own arguments: after the system binds, so they can hide
+        # something under /usr; before the project bind, so the project stays
+        # writable under a read-only parent.
+        "${AI_SANDBOX_BWRAP_ARGS[@]}"
         --bind "$(pwd)" "$(pwd)"
+        --bind-try "$HOME/.npm" "$HOME/.npm"
+        --bind-try "$HOME/.npm-global" "$HOME/.npm-global"
+        --bind-try "$HOME/.config/antigravity" "$HOME/.config/antigravity"
+        "${nvm_bind[@]}"
         --ro-bind-try "$HOME/.local/bin" "$HOME/.local/bin"
         --bind "$HOME/.claude" "$HOME/.claude"
         --bind "$HOME/.claude.json" "$HOME/.claude.json"
@@ -104,11 +169,12 @@ function ai-bwrap { (
         --bind-try "$HOME/.local/state/mise" "$HOME/.local/state/mise"
         --ro-bind-try "$HOME/.config/mise" "$HOME/.config/mise"
         --ro-bind-try "$HOME/.cargo" "$HOME/.cargo"
-        --bind-try "$HOME/bin/go" "$HOME/bin/go"
-        --bind-try "$HOME/code/go" "$HOME/code/go"
         --bind-try "$HOME/.cache/go-build" "$HOME/.cache/go-build"
         --ro-bind-try "${HOME}/.nix-profile/bin" "${HOME}/.nix-profile/bin"
         --ro-bind-try "$AI_SANDBOX_DIR/.bashrc" "$HOME/.bashrc"
+        # The user's bashrc, at a fixed in-jail path so that nothing inside
+        # the jail has to work out where the config directory is.
+        --ro-bind-try "$config_dir/bashrc" /etc/ai-sandbox/bashrc
         --ro-bind-try "$HOME/.profile" "$HOME/.profile"
         --ro-bind-try "$HOME/.bash_profile" "$HOME/.bash_profile"
         --ro-bind-try "$HOME/.config/composer/" "$HOME/.config/composer/"
@@ -142,8 +208,9 @@ function ai-bwrap { (
         # in the shared ~/.roborev ("daemon logs are already owned") until the
         # 2m startup timeout. The network IS shared, so probe the advertised
         # address ourselves and connect explicitly when it answers.
-        # ponytail: reuses a daemon whose jail may not see this repo; give each
-        # project its own ROBOREV_DATA_DIR if cross-project reviews matter.
+        # ponytail: reuses a daemon whose jail may not see this repo; export a
+        # per-project ROBOREV_DATA_DIR in your shell if cross-project reviews
+        # matter (a ROBOREV_DATA_DIR in ./.env is not seen by this probe).
         local server_args=() desc addr
         for desc in "${ROBOREV_DATA_DIR:-$HOME/.roborev}"/runtime/daemon.*.json; do
             addr="$(jq -r 'select(.network == "tcp").address' "$desc" 2>/dev/null)"
@@ -153,10 +220,10 @@ function ai-bwrap { (
             fi
         done
 
-        "${sandbox_cmd[@]}" mise exec -- roborev "${server_args[@]}" "${@:2}"
-
-    else
-        # Run any other command inside the jail (e.g. ai-bwrap ocr review)
-        "${sandbox_cmd[@]}" "$@"
+        set -- mise exec -- roborev "${server_args[@]}" "${@:2}"
     fi
+
+    # Run the command inside the jail (e.g. ai-bwrap ocr review), with the
+    # parsed ./.env on fd 3 for --args.
+    "${sandbox_cmd[@]}" "$@" 3< <(((${#env_args[@]})) && printf '%s\0' "${env_args[@]}")
 ) }

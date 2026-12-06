@@ -4,7 +4,7 @@ A specialized, security-focused wrapper for running the [Google Gemini CLI](http
 
 `ai-bwrap` runs the CLIs natively on your host (Claude Code installed on your host or fetched by `npx`, Antigravity via your installed `agy`), inside a [bubblewrap](https://github.com/containers/bubblewrap) namespace jail that whitelists only the current project directory plus a curated set of config/toolchain paths. Near-instant startup.
 
-It solves the friction points of local AI-agent development — toolchain reuse and **blast radius** — while keeping the rest of your host out of the agent's reach: the agent gets the current directory (`$(pwd)`) plus the credentials, caches and paths on the whitelist in `ai-sandbox.sh`, and nothing else.
+It solves the friction points of local AI-agent development — toolchain reuse and **blast radius** — while keeping the rest of your host out of the agent's reach: the agent gets the current directory (`$(pwd)`) plus the credentials, caches and paths on the default whitelist in `ai-sandbox.sh`, plus whatever you add in [your own config](#configuration), and nothing else.
 
 ---
 
@@ -65,13 +65,23 @@ echo 'source ~/.ai-sandbox/ai-sandbox.sh' >> ~/.bashrc
 source ~/.bashrc
 ```
 
+**7. Optional: add your own mounts and shell settings** (see [Configuration](#configuration)):
+
+```bash
+mkdir -p ~/.config/ai-sandbox
+cp ~/.ai-sandbox/config.example.sh ~/.config/ai-sandbox/config.sh
+cp ~/.ai-sandbox/bashrc.example ~/.config/ai-sandbox/bashrc
+```
+
 ---
 
 ## Usage
 
 Navigate to any project directory on your host machine.
 
-`ai-bwrap` auto-sources `./.env` from the project directory first, then runs the CLI inside the jail.
+`ai-bwrap` reads `./.env` from the project directory and gives its variables to the command inside the jail.
+
+The file is read as plain `KEY=VALUE` lines and is **never run as a script**: no `$VAR` expansion, no `$(command)`, and any other line is ignored with a warning. Supported: `#` comments, an optional `export ` prefix, single or double quotes around the value. A `.env` that is a symlink to a file outside the project is ignored with a warning. Variables that decide which code runs when a program starts (`PATH`, `HOME`, `XDG_*`, `CLAUDE_CONFIG_DIR`, `LD_*`, `GCONV_PATH`, `BASH_ENV`, `ENV`, `IFS`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS0`–`PS4`, `NODE_OPTIONS`) are dropped with a warning; this list is not exhaustive (`PYTHONPATH`, `GIT_*` and other tool settings still pass), so read the `.env` of a repository you do not trust. The remaining variables exist only inside the jail; `ai-bwrap` itself, `bwrap`, and the roborev daemon probe never see them.
 
 | Command | Description |
 | --- | --- |
@@ -85,13 +95,42 @@ The first three rows are plain uses of the last one; only `roborev` is special-c
 
 Log in with `/login` from a Claude session inside the jail. On a machine where Claude Code has never run, `~/.claude` and `~/.claude.json` do not exist yet and the jail will not start: run `claude` (or `npx -y @anthropic-ai/claude-code@latest`) once on the host first.
 
-The command must already be installed on the host in a path the jail can see (your `mise` tools, `~/.local/bin`, …): the toolchain binds are mostly read-only, so `npm install -g` and friends have to run outside the jail. A tool that keeps state in its own home directory needs a `--bind-try` line in the whitelist, as [open-code-review](https://github.com/alibaba/open-code-review) has for `~/.opencodereview`; otherwise what it writes there is lost when the jail exits.
+The command must already be installed on the host in a path the jail can see (your `mise` tools, `~/.local/bin`, …): the toolchain binds are mostly read-only, so `npm install -g` and friends have to run outside the jail. A tool that keeps state in its own home directory needs a `--bind-try` line, as [open-code-review](https://github.com/alibaba/open-code-review) has for `~/.opencodereview` in the defaults; otherwise what it writes there is lost when the jail exits. Add yours in [your `config.sh`](#configuration), not in the script.
+
+---
+
+## Configuration
+
+The script holds no personal paths. Yours go in `${XDG_CONFIG_HOME:-~/.config}/ai-sandbox/`, in two optional files; without them you get the default jail.
+
+| File | Read | For |
+|---|---|---|
+| `config.sh` | by `ai-bwrap` on the host, before the jail starts | extra mounts, hidden directories, mise trusted paths |
+| `bashrc` | inside the jail, by its `~/.bashrc` | timezone, locale, extra `PATH` entries, … |
+
+`config.sh` fills a bash array with plain `bwrap` arguments:
+
+```bash
+AI_SANDBOX_BWRAP_ARGS=(
+    --ro-bind-try "$HOME/code/shared-lib" "$HOME/code/shared-lib"   # readable
+    --bind-try "$HOME/go" "$HOME/go"                                # writable
+    --tmpfs /usr/local/secret                                       # hidden
+)
+MISE_TRUSTED_CONFIG_PATHS="$HOME/code"   # the current project is always added
+```
+
+* **Order:** system binds, then your arguments, then the project, then the default `$HOME` binds. Your arguments can hide something under `/usr`, and the project stays writable under a read-only parent.
+* **Additions only:** there is no way to remove a default bind from the config.
+* **Never from the project:** the config is read only from your config directory, and the project's `./.env` is parsed, not executed, and reaches only the inside of the jail. A repository you `cd` into cannot widen its own jail, run anything on your host, or replace `bwrap`.
+* **Errors stop the launch:** if `config.sh` fails or the config path is a broken symlink, `ai-bwrap` refuses to start rather than open a jail without your hidden directories.
+
+`config.example.sh` and `bashrc.example` are commented starting points. `./test.sh` checks all of the above against a fake `bwrap`.
 
 ---
 
 ## What happens under the hood?
 
-`ai-bwrap` builds a single `bwrap` invocation that does `--unshare-all` and then re-adds only the network (`--share-net`). It read-only-binds the system directories the CLIs actually need (`/usr`, `/lib`, `/etc/ssl/certs`, `/etc/resolv.conf`, …) and read-write-binds **only** the current project plus a short whitelist (`~/.claude`, `~/.claude.json`, `~/.gemini`, roborev config, the npm and Go caches, the LadybugDB extension cache, among others; the `--bind` lines in `ai-sandbox.sh` are the full list). It does **not** bind `/etc` wholesale or your whole `$HOME` — anything not on the list simply doesn't exist inside the jail.
+`ai-bwrap` builds a single `bwrap` invocation that does `--unshare-all` and then re-adds only the network (`--share-net`). It read-only-binds the system directories the CLIs actually need (`/usr`, `/lib`, `/etc/ssl/certs`, `/etc/resolv.conf`, …) and read-write-binds **only** the current project plus a short whitelist (`~/.claude`, `~/.claude.json`, `~/.gemini`, roborev config, the npm and Go caches, the LadybugDB extension cache, among others; the `--bind` lines in `ai-sandbox.sh` plus your own `config.sh` are the full list). It does **not** bind `/etc` wholesale or your whole `$HOME` — anything not on the list simply doesn't exist inside the jail.
 
 ---
 

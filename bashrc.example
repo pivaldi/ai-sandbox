@@ -1,0 +1,12 @@
+# Per-user shell settings for the ai-bwrap jail.
+#
+# Copy to ~/.config/ai-sandbox/bashrc (or $XDG_CONFIG_HOME/ai-sandbox/).
+# It is sourced INSIDE the jail by its ~/.bashrc, after the default PATH is
+# set and before mise is activated.
+
+# export TZ="Europe/London"
+# export LC_ALL="en_US.UTF-8"
+
+# Append to PATH, do not replace it: the default tool directories are already
+# there and mise adds its own afterwards.
+# export PATH="$PATH:$HOME/bin"
