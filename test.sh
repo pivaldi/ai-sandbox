@@ -90,6 +90,8 @@ check "with-config: nvm bind after the project bind" after /nvm "$T/proj"
 check "with-config: npm bind after the project bind" after "$T/home/.npm" "$T/proj"
 check "with-config: antigravity bind after the project bind" after "$T/home/.config/antigravity" "$T/proj"
 check "with-config: mise trust is config value + project" [ "$(mise_trust)" = "/trusted:$T/proj" ]
+check "with-config: native claude's versions dir is bound read-only" [ "$(before "$T/home/.local/share/claude")" = --ro-bind-try ]
+check "with-config: claude's auto-updater is off in the jail" [ "$(setenv_of args DISABLE_AUTOUPDATER)" = 1 ]
 
 # --- hostile-env: a project .env must not change binds, config or trust -------
 fresh_dirs
@@ -173,6 +175,20 @@ check "no-config: the tun device is bound after --dev /dev" after /dev/net/tun /
 check "no-config: mise trust is exactly the project" [ "$(mise_trust)" = "$T/proj" ]
 check "no-config: args from the calling shell are ignored" not has_arg --leak
 check "no-config: no empty bwrap argument (NVM_DIR unset)" not grep -qx '' "$T/args"
+check "no-config: does not create ~/.local/share/mise" [ ! -e "$T/home/.local/share/mise" ]
+check "no-config: does not create ~/.local/state/mise" [ ! -e "$T/home/.local/state/mise" ]
+check "no-config: does not create ~/.config/mise" [ ! -e "$T/home/.config/mise" ]
+
+# --- roborev: runs roborev directly without requiring mise --------------------
+fresh_dirs
+rm -rf "$T/cfg"
+env -i PATH="$T/bin:$PATH" HOME="$T/home" \
+    bash -c 'source "$1"; cd "$2" && ai-bwrap roborev status' _ "$REPO/ai-sandbox.sh" "$T/proj" >/dev/null 2>"$T/stderr"
+rc=$?
+check "roborev: exits 0" [ "$rc" -eq 0 ]
+check "roborev: invokes roborev directly after --" [ "$(sed -n "$(($(pos --) + 1))p" "$T/args")" = roborev ]
+check "roborev: forwards extra arguments" [ "$(sed -n "$(($(pos --) + 2))p" "$T/args")" = status ]
+check "roborev: does not invoke mise" not has_arg mise
 
 # --- mise-only: config at the default $HOME/.config location ------------------
 fresh_dirs

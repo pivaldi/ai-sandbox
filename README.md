@@ -18,10 +18,9 @@ It solves the friction points of local AI-agent development — toolchain reuse 
 
 ## Available Tools
 
-Nothing is bundled: Claude Code is installed on your host or fetched by `npx`; the other tools (`agy` (Antigravity), `mise`, roborev, GitNexus) are the ones installed on your host.
+Nothing is bundled: Claude Code is installed on your host or fetched by `npx`; the other tools (`agy` (Antigravity), roborev, GitNexus) are the ones installed on your host.
 
 * **Claude Code** & **Gemini CLI**
-* **[Mise](https://mise.run/):** supplies your host toolchains (Go/Node/Python…) inside the jail.
 * **[roborev](https://roborev.io):** continuous code review for AI coding agents.
 * **[GitNexus](https://github.com/abhigyanpatwari/GitNexus):** indexes any codebase into a knowledge graph so AI agents never miss context.
 
@@ -45,7 +44,7 @@ ln -s "$(pwd)" ~/.ai-sandbox
 
 * `bubblewrap` (e.g. `sudo apt install bubblewrap`).
 * Node.js (which provides `npx`), only if you launch Claude Code with `npx`.
-* For `ai-bwrap roborev`: `jq`, `curl` and `mise`.
+* For `ai-bwrap roborev`: `jq` and `curl`.
 
 **4. Set your global environment variable** (place it in your `~/.bashrc`):
 
@@ -85,17 +84,17 @@ The file is read as plain `KEY=VALUE` lines and is **never run as a script**: no
 
 | Command | Description |
 | --- | --- |
-| `ai-bwrap claude [args…]` | Runs your host's Claude Code inside the jail: the one on a whitelisted path (mise or npm install). A native-installer copy under `~/.local/share/claude` is not visible there. |
+| `ai-bwrap claude [args…]` | Runs your host's Claude Code inside the jail: a mise, npm or native-installer copy, all read-only. Its auto-updater is off there (`DISABLE_AUTOUPDATER=1`): update it on the host. |
 | `ai-bwrap npx -y @anthropic-ai/claude-code@latest [args…]` | Same, but always the latest release, fetched by `npx`. |
 | `ai-bwrap agy [args…]` | Runs your host's `agy` (Antigravity) inside the jail. It is a native binary, so there is no `npx` form. |
-| `ai-bwrap roborev [args…]` | Runs roborev inside the jail via `mise exec`, forwarding any extra arguments. |
+| `ai-bwrap roborev [args…]` | Runs your host's `roborev` inside the jail (connecting to an already-running daemon if found), forwarding any extra arguments. |
 | `ai-bwrap <command> [args…]` | Runs any other command inside the jail, e.g. `ai-bwrap bash` or `ai-bwrap ocr review`. |
 
 The first three rows are plain uses of the last one; only `roborev` is special-cased.
 
 Log in with `/login` from a Claude session inside the jail. On a machine where Claude Code has never run, `~/.claude` and `~/.claude.json` do not exist yet and the jail will not start: run `claude` (or `npx -y @anthropic-ai/claude-code@latest`) once on the host first.
 
-The command must already be installed on the host in a path the jail can see (your `mise` tools, `~/.local/bin`, …): the toolchain binds are mostly read-only, so `npm install -g` and friends have to run outside the jail. A tool that keeps state in its own home directory needs a `--bind-try` line, as [open-code-review](https://github.com/alibaba/open-code-review) has for `~/.opencodereview` in the defaults; otherwise what it writes there is lost when the jail exits. Add yours in [your `config.sh`](#configuration), not in the script.
+The command must already be installed on the host in a path the jail can see (`/usr/local/bin`, `~/.local/bin`, your host toolchains, …): the toolchain binds are mostly read-only, so `npm install -g` and friends have to run outside the jail. A tool that keeps state in its own home directory needs a `--bind-try` line, as [open-code-review](https://github.com/alibaba/open-code-review) has for `~/.opencodereview` in the defaults; otherwise what it writes there is lost when the jail exits. Add yours in [your `config.sh`](#configuration), not in the script.
 
 ---
 

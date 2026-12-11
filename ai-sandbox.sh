@@ -97,11 +97,9 @@ function ai-bwrap { (
         fi
     fi
 
-    # Ensure the mise directories exist on the host so the bind doesn't crash,
-    # and ocr's state dir so its --bind-try below is never silently skipped.
-    for path in "$HOME/.local/share/mise" "$HOME/.local/state/mise" "$HOME/.config/mise" "$HOME/.opencodereview"; do
-        [ -e "$path" ] || mkdir -p "$path"
-    done
+    # Ensure ocr's state dir exists on the host so its --bind-try below is never
+    # silently skipped.
+    [ -e "$HOME/.opencodereview" ] || mkdir -p "$HOME/.opencodereview"
 
     # ---------------------------------------------------------
     # The Ironclad Whitelist bwrap Command
@@ -124,6 +122,9 @@ function ai-bwrap { (
         # whether it comes from the shell or from ./.env. Otherwise Claude
         # (also when started by roborev or ocr) silently bills the API.
         --unsetenv ANTHROPIC_API_KEY
+        # Claude Code cannot update itself here (its install paths are
+        # read-only), so it would fail at every launch: update on the host.
+        --setenv DISABLE_AUTOUPDATER 1
         # Only the user's own trusted paths and the project.
         --setenv MISE_TRUSTED_CONFIG_PATHS "${MISE_TRUSTED_CONFIG_PATHS:+$MISE_TRUSTED_CONFIG_PATHS:}$(pwd)"
         --ro-bind /usr /usr
@@ -160,6 +161,9 @@ function ai-bwrap { (
         --bind-try "$HOME/.config/antigravity" "$HOME/.config/antigravity"
         "${nvm_bind[@]}"
         --ro-bind-try "$HOME/.local/bin" "$HOME/.local/bin"
+        # Where ~/.local/bin/claude points for a native-installer Claude Code;
+        # unbound, that symlink dangles inside the jail.
+        --ro-bind-try "$HOME/.local/share/claude" "$HOME/.local/share/claude"
         --bind "$HOME/.claude" "$HOME/.claude"
         --bind "$HOME/.claude.json" "$HOME/.claude.json"
         --bind-try "$HOME/.gemini" "$HOME/.gemini"
@@ -220,7 +224,7 @@ function ai-bwrap { (
             fi
         done
 
-        set -- mise exec -- roborev "${server_args[@]}" "${@:2}"
+        set -- roborev "${server_args[@]}" "${@:2}"
     fi
 
     # Run the command inside the jail (e.g. ai-bwrap ocr review), with the
